@@ -149,3 +149,58 @@ Content-Type: application/json
     "joinery"
   ]
 }
+
+###
+
+# 8. Cutover review: replay the same conditions under the staged new edition.
+#    Re-sending the same run returns the stored evidence without creating a second set.
+# Expected HTTP 200
+POST {{base}}/v1/actions/review-craft-rotation-cutover
+Content-Type: application/json
+
+{
+  "run": "opening-cutover-1",
+  "edition": 2,
+  "epoch": 1,
+  "at": 130,
+  "conditions": [
+    {
+      "scope": "market-street",
+      "at": 110,
+      "receipt": "review-condition-1",
+      "lane": "lane-2",
+      "slot": 36000,
+      "minutes_left": 35,
+      "party_size": 4,
+      "accessible": true,
+      "previous": [
+        "joinery"
+      ]
+    }
+  ]
+}
+
+###
+
+# 9. Read back the explainable old-vs-new evidence of a review run.
+# Expected HTTP 200
+POST {{base}}/v1/actions/read-cutover-review
+Content-Type: application/json
+
+{
+  "run": "opening-cutover-1",
+  "limit": 50
+}
+
+###
+
+# 10. Promotion is accepted only when a passed review exists for this edition and epoch.
+# Expected HTTP 200
+POST {{base}}/v1/actions/publish-craft-rotation
+Content-Type: application/json
+
+{
+  "edition": 2,
+  "epoch": 1,
+  "at": 140
+}

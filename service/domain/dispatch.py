@@ -1,9 +1,10 @@
-"""Issue reproducible online decisions, manage leases, and gate shadow promotion."""
-from hashlib import blake2s
+"""Issue reproducible online decisions and manage their leases and receipts."""
 import json
+from hashlib import blake2s
+
 from ..codec import encode, payload_hash
 from ..errors import ServiceError
-from . import editions, events, live_sources
+from . import editions, events, live_sources, strategy
 
 
 def configure(db):
@@ -17,25 +18,31 @@ def configure(db):
         started INTEGER NOT NULL, expiry INTEGER NOT NULL,
         PRIMARY KEY(subject,family,started)
     )''')
-    db.execute('''CREATE TABLE IF NOT EXISTS shadow_observation(
-        receipt TEXT PRIMARY KEY, scope TEXT NOT NULL, edition INTEGER NOT NULL REFERENCES edition(number),
-        epoch INTEGER NOT NULL REFERENCES transition(epoch), captured INTEGER NOT NULL,
-        source_hash TEXT NOT NULL, comparison TEXT NOT NULL
-    )''')
 
 
-def evaluate(db, request, active, policy):
-    candidate_status = {}
-    for key in active['entries']:
-        candidate_status[key] = live_sources.view(db, request['scope'], key, request['at'], active['ttl'])
-    history = events.current(db, request['scope'], active['epoch'], request['at'])
-    digest = blake2s(f"{active['edition']}:{policy.assignment_key(request)}".encode(), digest_size=8).digest()
-    bucket = int.from_bytes(digest, 'big') % 10_000
-    ranked = policy.select(active, request['input'], candidate_status, history, bucket)
+def assignment_digest(request):
+    return f"{request['scope']}:{strategy.assignment_key(request)}"
+
+
+def evaluate(db, request, active, policy, *, sources=None, evidence=None, bucket=None):
+    """Rank candidates for one request.
+
+    Cutover reviews supply prefetched ``sources``/``evidence``/``bucket`` so hundreds
+    of conditions can reuse the same live state instead of re-querying each candidate.
+    """
+    if sources is None:
+        sources = {key: live_sources.view(db, request['scope'], key, request['at'], active['ttl'])
+                   for key in active['entries']}
+    if evidence is None:
+        evidence = events.current(db, request['scope'], active['epoch'], request['at'])
+    if bucket is None:
+        digest = blake2s(assignment_digest(request).encode(), digest_size=8).digest()
+        bucket = int.from_bytes(digest, 'big') % 10_000
+    ranked = policy.select(active, request['input'], sources, evidence, bucket)
     return {'edition': active['edition'], 'epoch': active['epoch'], 'bucket': bucket,
             'selected': ranked[0]['key'] if ranked else None, 'results': ranked,
             'sources': {key: {k: v for k, v in state.items() if k != 'values'}
-                        for key, state in candidate_status.items()}}
+                        for key, state in sources.items()}}
 
 
 def parse(data, policy):
@@ -88,48 +95,6 @@ def review(db, data):
         raise ServiceError(404, 'unknown_receipt', 'Receipt does not exist')
     active = editions.active(db)
     return {'receipt': json.loads(row['result']), 'is_active_epoch': row['epoch'] == active['epoch']}
-
-
-def mirror(db, data, policy):
-    request = parse(data, policy)
-    current = editions.active(db)
-    version = editions.integer(data['edition'], 'edition', 1)
-    candidate = editions.get(db, version)
-    if version <= current['edition'] or request['at'] < current['event_time']:
-        raise ServiceError(409, 'unsuitable_shadow', 'Mirror against a future edition and current epoch')
-    left = evaluate(db, request, current, policy)['results']
-    right = evaluate(db, request, {**candidate, 'epoch': current['epoch']}, policy)['results']
-    result = policy.compare(left, right, request['input'])
-    record = {'edition': version, 'epoch': current['epoch'], 'input_digest': payload_hash(request), **result}
-    checksum = live_sources.watermark(db, request['scope'])
-    previous = db.execute('SELECT * FROM shadow_observation WHERE receipt=?', (request['receipt'],)).fetchone()
-    if previous:
-        if (previous['comparison'], previous['source_hash']) != (encode(record), checksum):
-            raise ServiceError(409, 'shadow_collision', 'Use a new receipt for a revised comparison')
-    else:
-        db.execute('INSERT INTO shadow_observation VALUES(?,?,?,?,?,?,?)', (request['receipt'], request['scope'],
-                   version, current['epoch'], request['at'], checksum, encode(record)))
-    return record
-
-
-def gate(db, candidate, current, at):
-    accepted = set()
-    total = violations = 0
-    snapshots = {}
-    for row in db.execute('''SELECT * FROM shadow_observation WHERE edition=? AND epoch=?
-        AND captured BETWEEN ? AND ?''', (candidate['edition'], current['epoch'], max(0, at-600), at)):
-        scope = row['scope']
-        if scope not in snapshots:
-            snapshots[scope] = live_sources.watermark(db, scope)
-        if row['source_hash'] != snapshots[scope]:
-            continue
-        result = json.loads(row['comparison'])
-        accepted.add(result['coverage_key'])
-        total += 1
-        violations += int(result['unsafe'])
-    if len(accepted) < candidate['settings']['scope_floor'] or violations:
-        message = f'{len(accepted)} coverage cells and {violations} regressions in {total} fresh comparisons'
-        raise ServiceError(409, 'insufficient_shadow_evidence', message)
 
 
 def changes_since_receipt(db, data):

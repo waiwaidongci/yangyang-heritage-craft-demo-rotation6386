@@ -55,6 +55,18 @@ def current(db, scope, epoch, at):
     return counts
 
 
+def maturity(db, scope, at):
+    """Labelled feedback per stall across every served epoch (used by cutover reviews)."""
+    rows = db.execute('''SELECT r.item, o.label, count(*) AS visits
+        FROM dispatch_receipt r JOIN outcome o ON o.receipt=r.receipt AND o.received<=?
+        WHERE r.scope=? AND r.at<=? AND r.item IS NOT NULL
+        GROUP BY r.item, o.label''', (at, scope, at))
+    counts = {}
+    for row in rows:
+        counts[row['item']] = counts.get(row['item'], 0) + row['visits']
+    return counts
+
+
 def rate(counts, labels, prior_good, prior_bad):
     successes = counts.get(labels[0], 0)
     losses = sum(counts.get(key, 0) for key in labels[1:])

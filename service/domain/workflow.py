@@ -1,5 +1,5 @@
 """Wire the operator's actions to publication, input, and exposure transactions."""
-from . import dispatch, editions, events, live_sources, strategy
+from . import cutover, dispatch, editions, events, live_sources, strategy
 
 
 def configure(db):
@@ -7,10 +7,11 @@ def configure(db):
     live_sources.configure(db)
     dispatch.configure(db)
     events.configure(db)
+    cutover.configure(db)
 
 
 def publish(db, data):
-    return editions.move(db, data, dispatch.gate if strategy.SHADOW else None)
+    return editions.move(db, data, cutover.gate)
 
 
 def source_view(db, data):
@@ -45,8 +46,9 @@ ACTIONS = {
     'read-feedback-summary': lambda db, data: events.summary(db, data, strategy),
     'unresolved-feedback': lambda db, data: events.unresolved(db, data, strategy),
     'sample-outcomes': lambda db, data: events.sample(db, data, strategy),
+    'review-craft-rotation-cutover': lambda db, data: cutover.run_review(db, data, strategy),
+    'read-cutover-review': cutover.read_review,
 }
-if strategy.SHADOW:
-    ACTIONS['mirror-search-query'] = lambda db, data: dispatch.mirror(db, data, strategy)
 
 REPLAY_ACTIONS = {strategy.ACTIONS[action] for action in ('stage', 'publish', 'bind', 'observe', 'feedback')}
+REPLAY_ACTIONS.add('review-craft-rotation-cutover')

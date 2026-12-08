@@ -1,6 +1,8 @@
 """Decision inputs, operator previews, and the service-specific policy."""
 from math import exp
 import unicodedata
+
+from ..codec import payload_hash
 from . import events
 from .editions import identifier, identifiers, integer, switch
 
@@ -36,6 +38,12 @@ def settings(data):
 def assignment_key(request):
     ctx = request['input']
     return request['scope'] + ':' + ctx.get('subject', request['receipt'])
+
+
+def coverage_key(request):
+    """Distinct review cell: a street plus the party conditions sent there."""
+    ctx = request['input']
+    return request['scope'] + ':' + payload_hash(ctx)[:16]
 
 
 def segment(request):
@@ -97,7 +105,6 @@ def preview(data):
 
 LABELS = ('stayed_for_demo', 'left_early')
 WINDOW = 180
-SHADOW = False
 ACTIONS = dict(stage='stage-craft-rotation', publish='publish-craft-rotation', bind='bind-demo-host',
                observe='ingest-demonstrator-checkin', decide='suggest-next-craft-stop', feedback='record-demo-transfer')
 
